@@ -59,7 +59,7 @@ jobs:
           # Cargo integration tests also build the executable. Build the installer payload last.
           npm run tauri build -- --ci --no-bundle --target x86_64-pc-windows-msvc -- --locked
           New-Item -ItemType Directory -Path stage -Force | Out-Null
-          Copy-Item -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/simulacrum.exe' -Destination 'stage/'
+          Copy-Item -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/Simulacrum.exe' -Destination 'stage/'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

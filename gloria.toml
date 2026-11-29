@@ -1,7 +1,7 @@
 id = "Simulacrum"
 name = "Simulacrum"
 version = "2.0.4"
-main_exe = "simulacrum.exe"
+main_exe = "Simulacrum.exe"
 icon = "src-tauri/icons/icon.ico"
 accent = "#6c8cff"
 description = "Create and export icons from raster and vector artwork."

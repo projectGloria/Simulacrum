@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Simulacrum — Icon Maker",
+        "title": "Simulacrum \u2014 Icon Maker",
         "width": 1120,
         "height": 740,
         "minWidth": 900,
@@ -34,5 +34,6 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ]
-  }
+  },
+  "mainBinaryName": "Simulacrum"
 }
