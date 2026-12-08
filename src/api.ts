@@ -69,6 +69,12 @@ export async function renderPngBytes(id: number, settings: Settings, size = 512)
   return new Uint8Array(buf);
 }
 
+export const assetFillBounds = (id: number, settings: Settings) =>
+  invoke<NonNullable<Settings["fillBounds"]>>("asset_fill_bounds", { id, settings });
+
+export const saveAssetPng = (id: number, settings: Settings, size: number, path: string) =>
+  invoke<void>("save_asset_png", { id, settings, size, path });
+
 export const exportSingle = (
   id: number,
   path: string,

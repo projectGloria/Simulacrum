@@ -4,6 +4,7 @@
 //! shadow, badge at 1024², premultiplied f32) → render each size straight from the master
 //! with Lanczos3 (+ optional small-size micro-sharpening or per-size overrides).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -114,12 +115,18 @@ pub struct Settings {
 
     // Framing & transforms
     pub fit_mode: FitMode,
+    pub fill_bounds: Option<ArtBounds>,
     pub zoom: f32,
     pub pan_x: f32,
     pub pan_y: f32,
     pub rotation: u16,
     pub flip_h: bool,
     pub flip_v: bool,
+
+    /// Remove the source artwork's edge-connected background before framing.
+    pub remove_background: bool,
+    /// Maximum difference in any RGB channel from the sampled background colour.
+    pub background_tolerance: u8,
 
     // Backdrop inside shape mask
     pub bg_mode: BgMode,
@@ -160,12 +167,15 @@ impl Default for Settings {
             padding: 0.0,
             sizes: DEFAULT_SIZES.to_vec(),
             fit_mode: FitMode::Crop,
+            fill_bounds: None,
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
             rotation: 0,
             flip_h: false,
             flip_v: false,
+            remove_background: false,
+            background_tolerance: 24,
             bg_mode: BgMode::Transparent,
             bg_color1: "#1e293b".into(),
             bg_color2: "#0f172a".into(),
@@ -254,12 +264,15 @@ impl Settings {
             padding: self.padding.clamp(0.0, 30.0),
             sizes,
             fit_mode: self.fit_mode,
+            fill_bounds: self.fill_bounds,
             zoom: self.zoom.clamp(0.5, 4.0),
             pan_x: self.pan_x.clamp(-100.0, 100.0),
             pan_y: self.pan_y.clamp(-100.0, 100.0),
             rotation,
             flip_h: self.flip_h,
             flip_v: self.flip_v,
+            remove_background: self.remove_background,
+            background_tolerance: self.background_tolerance.min(100),
             bg_mode: self.bg_mode,
             bg_color1: normalize_hex(&self.bg_color1, "#1e293b"),
             bg_color2: normalize_hex(&self.bg_color2, "#0f172a"),
@@ -296,8 +309,62 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct ArtBounds {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl ArtBounds {
+    fn full(image: &RgbaImage) -> Self {
+        Self { x: 0, y: 0, width: image.width(), height: image.height() }
+    }
+
+    fn visible(image: &RgbaImage) -> Self {
+        let mut left = image.width();
+        let mut top = image.height();
+        let mut right = 0;
+        let mut bottom = 0;
+        let mut solid_left = left;
+        let mut solid_top = top;
+        let mut solid_right = 0;
+        let mut solid_bottom = 0;
+        for (x, y, pixel) in image.enumerate_pixels() {
+            if pixel[3] > 0 {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+                if pixel[3] >= 128 {
+                    solid_left = solid_left.min(x);
+                    solid_top = solid_top.min(y);
+                    solid_right = solid_right.max(x + 1);
+                    solid_bottom = solid_bottom.max(y + 1);
+                }
+            }
+        }
+        if right == 0 {
+            return Self::full(image);
+        }
+        // Use the half-coverage edge for narrow antialias fringes. Keep wider
+        // translucent regions (such as shadows) and wholly translucent artwork.
+        if solid_right > 0 {
+            let fringe = ((right - left).min(bottom - top) / 128).clamp(1, 4);
+            if solid_left - left <= fringe { left = solid_left; }
+            if solid_top - top <= fringe { top = solid_top; }
+            if right - solid_right <= fringe { right = solid_right; }
+            if bottom - solid_bottom <= fringe { bottom = solid_bottom; }
+        }
+        Self { x: left, y: top, width: right - left, height: bottom - top }
+    }
+}
+
 /// Decoded image source kept as straight-alpha u8 to keep memory compact for large batches.
+#[derive(Clone)]
 pub struct Source {
+    pub(crate) visible: ArtBounds,
     /// Center-cropped square up to `MASTER_SIDE`, used by the v1 fast path and thumbnails.
     pub img: RgbaImage,
     /// Uncropped image capped at `RAW_MAX_SIDE`, used by pan/zoom/contain framing.
@@ -311,6 +378,15 @@ pub struct Source {
 }
 
 impl Source {
+    pub(crate) fn with_background_removed(&self, settings: &Settings) -> Cow<'_, Self> {
+        if !settings.remove_background {
+            return Cow::Borrowed(self);
+        }
+        crate::background::remove(&self.raw, settings.background_tolerance)
+            .and_then(|raw| from_rgba(raw).ok())
+            .map_or(Cow::Borrowed(self), Cow::Owned)
+    }
+
     pub fn warning(&self) -> Option<String> {
         if self.is_svg {
             return None;
@@ -379,6 +455,7 @@ fn load_svg(bytes: &[u8], label: &str) -> AppResult<Source> {
     };
 
     Ok(Source {
+        visible: ArtBounds::visible(&raw),
         img,
         raw,
         svg_bytes: Some(bytes.to_vec()),
@@ -489,6 +566,7 @@ fn from_rgba_with_meta(
     };
 
     Ok(Source {
+        visible: ArtBounds::visible(&raw),
         img: cropped,
         raw,
         svg_bytes,
@@ -535,6 +613,7 @@ pub(crate) fn transform_raw(raw: &RgbaImage, rotation: u16, flip_h: bool, flip_v
 
 fn render_svg_framed(
     svg_bytes: &[u8],
+    viewport: [f32; 4],
     inner: u32,
     s: &Settings,
     pan_dx: f32,
@@ -543,6 +622,8 @@ fn render_svg_framed(
     let tree = resvg::usvg::Tree::from_data(svg_bytes, &resvg::usvg::Options::default()).ok()?;
     let sz = tree.size();
     let (sw, sh) = (sz.width().max(1.0), sz.height().max(1.0));
+    let [left, top, width, height] = viewport;
+    let (sw, sh) = (sw * width, sh * height);
     let (ew, eh) = if s.rotation == 90 || s.rotation == 270 { (sh, sw) } else { (sw, sh) };
     let inner_f = inner as f32;
     let base = match s.fit_mode {
@@ -550,7 +631,7 @@ fn render_svg_framed(
         FitMode::Contain => inner_f / ew.max(eh),
     };
     let scale = base * s.zoom;
-    let mut t = resvg::tiny_skia::Transform::from_translate(-sw * 0.5, -sh * 0.5);
+    let mut t = resvg::tiny_skia::Transform::from_translate(-left * sz.width() - sw * 0.5, -top * sz.height() - sh * 0.5);
     if s.rotation != 0 {
         t = t.post_rotate(s.rotation as f32);
     }
@@ -574,6 +655,10 @@ fn render_svg_framed(
 /// rotation and flips from `s` (shape, padding and styling are ignored). `strip_inset` crops that
 /// fraction off each side of the centred square first — used to cut away baked-in rounded corners.
 pub(crate) fn frame_art(source: &Source, s: &Settings, inner: u32, strip_inset: f32) -> Rgba32FImage {
+    frame_bounds(source, s, inner, strip_inset, ArtBounds::full(&source.raw))
+}
+
+fn frame_bounds(source: &Source, s: &Settings, inner: u32, strip_inset: f32, bounds: ArtBounds) -> Rgba32FImage {
     let inner = inner.max(1);
     let inner_f = inner as f32;
     let pan_dx = (s.pan_x / 100.0) * inner_f * 0.5 * s.zoom.max(1.0);
@@ -582,11 +667,20 @@ pub(crate) fn frame_art(source: &Source, s: &Settings, inner: u32, strip_inset: 
 
     if strip <= 1e-6 {
         if let Some(svg_bytes) = source.svg_bytes.as_deref() {
-            return render_svg_framed(svg_bytes, inner, s, pan_dx, pan_dy)
+            let (w, h) = (source.raw.width() as f32, source.raw.height() as f32);
+            let viewport = [bounds.x as f32 / w, bounds.y as f32 / h, bounds.width as f32 / w, bounds.height as f32 / h];
+            return render_svg_framed(svg_bytes, viewport, inner, s, pan_dx, pan_dy)
                 .unwrap_or_else(|| resize_premul(&to_premul(&source.img), inner));
         }
     }
-    let mut oriented = transform_raw(&source.raw, s.rotation, s.flip_h, s.flip_v);
+    let cropped;
+    let raw = if (bounds.width, bounds.height) == source.raw.dimensions() {
+        &source.raw
+    } else {
+        cropped = imageops::crop_imm(&source.raw, bounds.x, bounds.y, bounds.width, bounds.height).to_image();
+        &cropped
+    };
+    let mut oriented = transform_raw(raw, s.rotation, s.flip_h, s.flip_v);
     if strip > 1e-6 {
         let (w, h) = oriented.dimensions();
         let m = w.min(h);
@@ -704,11 +798,17 @@ pub fn compose_with_overrides(
     s: &Settings,
     overrides: Option<&HashMap<u32, RgbaImage>>,
 ) -> Master {
+    let source = source.with_background_removed(s);
+    let bounds = s.fill_bounds.filter(|b| {
+        b.width > 0 && b.height > 0
+            && b.width <= source.raw.width() && b.height <= source.raw.height()
+            && b.x <= source.raw.width() - b.width && b.y <= source.raw.height() - b.height
+    }).unwrap_or_else(|| ArtBounds::full(&source.raw));
     let n = MASTER_SIDE;
     let ov_map = overrides.cloned().unwrap_or_default();
 
     // Preserve exact v1 pipeline when no v2 framing/styling options are active.
-    if s.is_v1_fast_path() && !source.is_svg {
+    if s.is_v1_fast_path() && !source.is_svg && (bounds.width, bounds.height) == source.raw.dimensions() {
         let inner =
             ((n as f32) * (1.0 - 2.0 * s.padding / 100.0)).round().clamp(1.0, n as f32) as u32;
         let art = resize_premul(&to_premul(&source.img), inner);
@@ -757,7 +857,7 @@ pub fn compose_with_overrides(
         .round()
         .clamp(1.0, shape_side as f32) as u32;
     let art_off = shape_off + (shape_side - inner) / 2;
-    let art = frame_art(source, s, inner, 0.0);
+    let art = frame_bounds(&source, s, inner, 0.0, bounds);
 
     let mut canvas = Rgba32FImage::new(n, n);
     imageops::replace(&mut canvas, &art, art_off as i64, art_off as i64);
@@ -1077,6 +1177,33 @@ mod tests {
         let src = from_rgba(solid(256, 256)).unwrap();
         let img = render(&compose(&src, &settings(Shape::None, 0.0, 0.0)), 48);
         assert!(img.pixels().all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn removal_preserves_framing_and_fill_centres_the_whole_cutout() {
+        let source = from_rgba(RgbaImage::from_fn(100, 100, |x, y| {
+            if (5..85).contains(&x) && (20..60).contains(&y) {
+                if x < 10 { Rgba([255, 0, 0, 255]) } else { Rgba([255, 255, 255, 255]) }
+            } else {
+                Rgba([80, 0, 128, 255])
+            }
+        })).unwrap();
+        let mut s = settings(Shape::None, 0.0, 0.0);
+        s.remove_background = true;
+        let removed = render(&compose(&source, &s), 100);
+        assert_eq!(removed.get_pixel(6, 30)[0], 255);
+        assert_eq!(removed.get_pixel(90, 30)[3], 0);
+        assert_eq!(removed.get_pixel(45, 15)[3], 0);
+
+        s.fill_bounds = Some(source.with_background_removed(&s).visible);
+        s.fit_mode = FitMode::Contain;
+        let filled = render(&compose(&source, &s), 100);
+        let left = filled.get_pixel(2, 50);
+        let right = filled.get_pixel(97, 50);
+        assert!(left[0] > 240 && left[1] < 16 && left[3] > 240);
+        assert!(right.0.iter().all(|&channel| channel > 240));
+        assert_eq!(filled.get_pixel(50, 20)[3], 0);
+        assert_eq!(filled.get_pixel(50, 80)[3], 0);
     }
 
     #[test]

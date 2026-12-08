@@ -3,6 +3,7 @@
 //! pipeline as the app.
 
 pub mod android;
+mod background;
 mod commands;
 pub mod error;
 pub mod folder_icon;
@@ -26,6 +27,8 @@ pub fn run() {
             commands::set_size_override,
             commands::preview,
             commands::render_png_bytes,
+            commands::save_asset_png,
+            commands::asset_fill_bounds,
             commands::export_single,
             commands::export_icns,
             commands::export_pack,

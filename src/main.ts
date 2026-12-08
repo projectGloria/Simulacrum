@@ -1,3 +1,4 @@
+import { Menu } from "@tauri-apps/api/menu";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
@@ -34,6 +35,7 @@ interface Item {
   isSvg: boolean;
   icoEntries: api.IcoEntryInfo[] | null;
   overriddenSizes: number[];
+  frame: Pick<Settings, "zoom" | "panX" | "panY">;
   customSettings: Settings | null;
   /** File name of the custom Android monochrome image held by the backend, if any. */
   androidMonoName: string | null;
@@ -92,6 +94,10 @@ const el = {
   flipV: $<HTMLButtonElement>("flipV"),
   resetFrame: $<HTMLButtonElement>("resetFrame"),
 
+  removeBackground: $<HTMLInputElement>("removeBackground"),
+  backgroundToleranceRow: $("backgroundToleranceRow"),
+  backgroundTolerance: $<HTMLInputElement>("backgroundTolerance"),
+  backgroundToleranceOut: $("backgroundToleranceOut"),
   bgControls: $("bgControls"),
   bgColor1: $<HTMLInputElement>("bgColor1"),
   bgColor2Wrap: $("bgColor2Wrap"),
@@ -176,7 +182,8 @@ const el = {
 };
 
 const selected = () => items.find((i) => i.id === selectedId) ?? null;
-const effectiveSettings = (item: Item | null = selected()): Settings => item?.customSettings ?? prefs.settings;
+const effectiveSettings = (item: Item | null = selected()): Settings =>
+  item?.customSettings ?? (item ? { ...prefs.settings, ...item.frame } : prefs.settings);
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, "") || "icon";
 
 // ---- toasts -----------------------------------------------------------------------------
@@ -227,6 +234,7 @@ async function pump() {
           ...base,
           shape: "none",
           padding: 0,
+          removeBackground: false,
           bgMode: "transparent",
           borderWidth: 0,
           shadow: false,
@@ -307,6 +315,7 @@ function syncSizeViews(sides: number[]) {
       const zoomBy = Math.max(1, Math.floor((96 * dpr) / side));
       const fig = document.createElement("figure");
       fig.title = `Click to assign a custom ${side}×${side} PNG override`;
+      fig.oncontextmenu = (event) => void openAssetMenu(event, selected(), side);
       fig.onclick = () => void pickSizeOverride(side);
 
       const [actual, a] = makeBox(side, side / dpr);
@@ -593,6 +602,7 @@ function renderList() {
       const li = document.createElement("li");
       li.className = it.id === selectedId ? "selected" : "";
       li.title = it.warning ?? it.name;
+      li.oncontextmenu = (event) => void openAssetMenu(event, it);
       li.onclick = () => select(it.id);
 
       const img = new Image();
@@ -688,6 +698,10 @@ function renderControls() {
   el.flipH.classList.toggle("active", s.flipH);
   el.flipV.classList.toggle("active", s.flipV);
 
+  el.removeBackground.checked = s.removeBackground;
+  el.backgroundToleranceRow.hidden = !s.removeBackground;
+  el.backgroundTolerance.value = String(s.backgroundTolerance);
+  el.backgroundToleranceOut.textContent = String(s.backgroundTolerance);
   document.querySelectorAll<HTMLInputElement>('input[name="bgMode"]').forEach((r) => (r.checked = r.value === s.bgMode));
   el.bgControls.hidden = s.bgMode === "transparent";
   el.bgColor1.value = s.bgColor1;
@@ -819,7 +833,15 @@ function updateSettings(mutate: (s: Settings) => void) {
     mutate(sel.customSettings);
     renderList();
   } else {
-    mutate(prefs.settings);
+    if (sel) {
+      const settings = effectiveSettings(sel);
+      mutate(settings);
+      const { zoom, panX, panY, ...shared } = settings;
+      sel.frame = { zoom, panX, panY };
+      Object.assign(prefs.settings, shared);
+    } else {
+      mutate(prefs.settings);
+    }
     persist();
   }
   renderControls();
@@ -847,6 +869,7 @@ function toItem(r: Extract<api.LoadResult, { status: "ok" }>): Item {
     isSvg: r.isSvg,
     icoEntries: r.icoEntries,
     overriddenSizes: [],
+    frame: { zoom: 1, panX: 0, panY: 0 },
     customSettings: null,
     androidMonoName: null,
   };
@@ -945,20 +968,73 @@ async function clearSizeOverride(size: number) {
   }
 }
 
-async function copyPngToClipboard() {
-  const sel = selected();
+async function copyPngToClipboard(sel = selected(), size = 512) {
   if (!sel) return;
   try {
-    const bytes = await api.renderPngBytes(sel.id, effectiveSettings(sel), 512);
+    const bytes = await api.renderPngBytes(sel.id, effectiveSettings(sel), size);
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
     const blob = new Blob([copy.buffer], { type: "image/png" });
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-    toast("Copied 512×512 PNG to clipboard");
+    toast(`Copied ${size}×${size} PNG to clipboard`);
   } catch (e) {
     toast(`Copy failed: ${errMsg(e)}`, "error");
   }
 }
+
+async function saveAssetImage(item: Item, size: number) {
+  try {
+    const path = await save({
+      defaultPath: `${stemOf(item.name)}-${size}.png`,
+      filters: [{ name: "PNG image", extensions: ["png"] }],
+    });
+    if (path) await api.saveAssetPng(item.id, effectiveSettings(item), size, path);
+  } catch (e) {
+    toast(`Save failed: ${errMsg(e)}`, "error");
+  }
+}
+
+async function openAssetMenu(event: MouseEvent, item: Item | null, size = 512) {
+  if (!item) return;
+  event.preventDefault();
+  if (item.id !== selectedId) select(item.id);
+  const reframe = async (fill: boolean) => {
+    const settings = effectiveSettings(item);
+    if (fill) {
+      try {
+        const fillBounds = await api.assetFillBounds(item.id, settings);
+        item.customSettings = { ...structuredClone(effectiveSettings(item)), fillBounds, padding: 0, fitMode: "contain", zoom: 1, panX: 0, panY: 0 };
+      } catch (e) {
+        toast(`Fill failed: ${errMsg(e)}`, "error");
+        return;
+      }
+    } else {
+      const frame = item.customSettings ?? item.frame;
+      frame.panX = 0;
+      frame.panY = 0;
+    }
+    renderList();
+    renderControls();
+    schedulePreview();
+  };
+  try {
+    const menu = await Menu.new({ items: [
+      { text: "Save image as", action: () => void saveAssetImage(item, size) },
+      { text: "Copy image", action: () => void copyPngToClipboard(item, size) },
+      { text: "Center image", action: () => reframe(false) },
+      { text: "Fill", action: () => reframe(true) },
+    ] });
+    try {
+      await menu.popup();
+    } finally {
+      await menu.close();
+    }
+  } catch (e) {
+    toast(`Image menu failed: ${errMsg(e)}`, "error");
+  }
+}
+
+el.mainBox.oncontextmenu = (event) => void openAssetMenu(event, selected());
 
 async function exportSelected() {
   const sel = selected();
@@ -1101,7 +1177,7 @@ async function exportAll() {
 
   const itemSettings: Record<number, Settings> = {};
   for (const it of items) {
-    if (it.customSettings) itemSettings[it.id] = it.customSettings;
+    itemSettings[it.id] = effectiveSettings(it);
   }
   const hasCustom = Object.keys(itemSettings).length > 0;
 
@@ -1183,6 +1259,7 @@ el.flipH.onclick = () => updateSettings((s) => (s.flipH = !s.flipH));
 el.flipV.onclick = () => updateSettings((s) => (s.flipV = !s.flipV));
 el.resetFrame.onclick = () =>
   updateSettings((s) => {
+    delete s.fillBounds;
     s.fitMode = "crop";
     s.zoom = 1;
     s.panX = 0;
@@ -1192,6 +1269,12 @@ el.resetFrame.onclick = () =>
     s.flipV = false;
   });
 
+el.removeBackground.addEventListener("change", () =>
+  updateSettings((s) => (s.removeBackground = el.removeBackground.checked)),
+);
+el.backgroundTolerance.addEventListener("input", () =>
+  updateSettings((s) => (s.backgroundTolerance = el.backgroundTolerance.valueAsNumber)),
+);
 document.querySelectorAll<HTMLInputElement>('input[name="bgMode"]').forEach((r) =>
   r.addEventListener("change", () => updateSettings((s) => (s.bgMode = r.value as BgMode))),
 );
@@ -1324,7 +1407,7 @@ el.mainBox.addEventListener("pointercancel", endPan);
 el.mainBox.addEventListener(
   "wheel",
   (ev) => {
-    if (!selected()) return;
+    if (!selected() || !ev.ctrlKey) return;
     ev.preventDefault();
     const delta = ev.deltaY < 0 ? 0.1 : -0.1;
     updateSettings((s) => {
@@ -1346,7 +1429,7 @@ el.mainBox.addEventListener("dblclick", () => {
 el.presetSelect.addEventListener("change", () => {
   const found = allPresets().find((p) => p.id === el.presetSelect.value);
   if (!found) return;
-  updateSettings((s) => Object.assign(s, structuredClone(found.settings)));
+  updateSettings((s) => Object.assign(s, { fillBounds: undefined }, structuredClone(found.settings)));
 });
 el.savePresetBtn.onclick = () => {
   el.presetSaveRow.hidden = false;
@@ -1363,7 +1446,7 @@ const commitPreset = () => {
     id: `user:${Date.now()}`,
     name,
     builtin: false,
-    settings: structuredClone(effectiveSettings()),
+    settings: { ...structuredClone(effectiveSettings()), fillBounds: undefined },
   };
   prefs.presets.push(preset);
   savePrefs(prefs);
@@ -1390,15 +1473,19 @@ el.deletePresetBtn.onclick = () => {
 el.itemCustom.addEventListener("change", () => {
   const sel = selected();
   if (!sel) return;
-  sel.customSettings = el.itemCustom.checked ? structuredClone(prefs.settings) : null;
+  sel.customSettings = el.itemCustom.checked ? structuredClone(effectiveSettings(sel)) : null;
   renderList();
   renderControls();
   schedulePreview();
 });
 el.applyAllBtn.onclick = () => {
   const s = structuredClone(effectiveSettings());
+  delete s.fillBounds;
   prefs.settings = s;
-  items.forEach((it) => (it.customSettings = null));
+  items.forEach((it) => {
+    it.customSettings = null;
+    it.frame = { zoom: s.zoom, panX: s.panX, panY: s.panY };
+  });
   savePrefs(prefs);
   renderList();
   renderControls();
@@ -1408,6 +1495,7 @@ el.applyAllBtn.onclick = () => {
 
 // Buttons & file actions
 el.add.onclick = () => void browse();
+$("emptyBrowse").onclick = () => void browse();
 el.exportOne.onclick = () => void exportSelected();
 el.exportAll.onclick = () => void exportAll();
 el.cancelBatch.onclick = () => void api.cancelBatch();

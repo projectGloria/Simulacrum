@@ -19,9 +19,20 @@
     </header>
     <div class="app">
       <aside class="sidebar">
-        <section id="project" class="project" aria-label="Directory reader">
+        <h2 class="pane-title">Source images</h2>
+        <div id="drop" class="drop">
+          <p>Drop images or paste (Ctrl+V)</p>
+          <p class="muted fmt-hint">PNG · JPG · WEBP · BMP · SVG · TIFF · GIF · ICO</p>
+          <button id="add" class="btn">Browse…</button>
+        </div>
+        <ul id="list" class="list" aria-label="Loaded images"></ul>
+        <div class="list-foot">
+          <span id="count" class="muted"></span>
+          <button id="clear" class="btn ghost small" hidden>Clear all</button>
+        </div>
+        <section id="project" class="project" aria-label="Project folder">
           <div class="project-head">
-            <h2>Directory reader</h2>
+            <h2>Project</h2>
             <button id="projectOpen" class="btn small" type="button" title="Pick a project folder; Simulacrum works out where its icons go">Open project…</button>
           </div>
           <div id="projectBody" hidden>
@@ -36,22 +47,14 @@
             </div>
           </div>
         </section>
-        <div id="drop" class="drop">
-          <p>Drop images or paste (Ctrl+V)</p>
-          <p class="muted fmt-hint">PNG · JPG · WEBP · BMP · SVG · TIFF · GIF · ICO</p>
-          <button id="add" class="btn">Browse…</button>
-        </div>
-        <ul id="list" class="list" aria-label="Loaded images"></ul>
-        <div class="list-foot">
-          <span id="count" class="muted"></span>
-          <button id="clear" class="btn ghost small" hidden>Clear all</button>
-        </div>
       </aside>
 
       <main class="stage">
         <div id="empty" class="empty">
-          <p>Load or paste an image to start.</p>
-          <p class="muted">Supports raster graphics, scalable SVG vectors, and existing .ico inspection. Drag on the preview to pan, scroll to zoom.</p>
+          <img class="empty-icon" src="/src-tauri/icons/128x128.png" alt="" />
+          <h1>Create an icon</h1>
+          <p class="muted">Drop an image onto the canvas or paste from your clipboard.</p>
+          <button id="emptyBrowse" class="btn primary" type="button">Choose images…</button>
         </div>
         <div id="previewArea" class="preview-area" hidden>
           <div class="stage-bar">
@@ -71,7 +74,7 @@
             <button id="copyPngBtn" class="btn small" type="button" title="Copy 512×512 PNG to clipboard (Ctrl+C)">Copy PNG</button>
           </div>
 
-          <div id="mainBox" class="backdrop checker big" title="Drag to pan · Scroll to zoom · Double-click to reset frame">
+          <div id="mainBox" class="backdrop checker big" title="Drag to pan · Ctrl+scroll to zoom · Double-click to reset frame">
             <canvas id="mainPreview" width="512" height="512" aria-label="Preview"></canvas>
           </div>
 
@@ -105,6 +108,7 @@
       </main>
 
       <section class="panel" aria-label="Settings">
+        <h2 class="pane-title">Icon settings</h2>
         <div class="preset-row">
           <select id="presetSelect" aria-label="Preset"></select>
           <button id="savePresetBtn" class="btn small" type="button" title="Save current settings as preset">Save</button>
@@ -120,6 +124,16 @@
           <label class="check"><input id="itemCustom" type="checkbox" /> Custom for this item</label>
           <button id="applyAllBtn" class="btn small ghost" type="button" title="Apply these settings to all items">Apply to all</button>
         </div>
+
+        <section class="cutout">
+          <label class="check" title="Remove edge-connected solid colors and smooth gradients">
+              <input id="removeBackground" type="checkbox" /> Remove source background
+            </label>
+            <div id="backgroundToleranceRow" class="slider-row" hidden>
+              <label for="backgroundTolerance">Color tolerance <output id="backgroundToleranceOut"></output></label>
+              <input id="backgroundTolerance" type="range" min="0" max="100" step="1" />
+            </div>
+        </section>
 
         <h2>Shape</h2>
         <div class="seg shape-grid" role="radiogroup">
@@ -145,8 +159,8 @@
           <summary>Framing &amp; Transform</summary>
           <div class="group-body">
             <div class="seg compact" role="radiogroup">
-              <label><input type="radio" name="fitMode" value="crop" /><span>Crop (Fill)</span></label>
-              <label><input type="radio" name="fitMode" value="contain" /><span>Contain (Fit)</span></label>
+              <label><input type="radio" name="fitMode" value="crop" /><span>Crop to square</span></label>
+              <label><input type="radio" name="fitMode" value="contain" /><span>Fit whole image</span></label>
             </div>
             <div class="slider-row">
               <label for="zoom">Zoom <output id="zoomOut"></output></label>
@@ -163,7 +177,7 @@
         </details>
 
         <details class="group">
-          <summary>Backdrop &amp; Effects</summary>
+          <summary>Background &amp; Effects</summary>
           <div class="group-body">
             <div class="seg compact" role="radiogroup">
               <label><input type="radio" name="bgMode" value="transparent" /><span>None</span></label>
@@ -309,21 +323,25 @@
           </div>
         </details>
 
-        <h2>Sizes &amp; Optical</h2>
-        <div id="sizes" class="sizes"></div>
-        <div class="slider-row">
-          <label for="sharpen">Small-size crispness <output id="sharpenOut"></output></label>
-          <input id="sharpen" type="range" min="0" max="100" step="5" />
-        </div>
+        <details class="group">
+          <summary>Export settings</summary>
+          <div class="group-body">
+            <div id="sizes" class="sizes"></div>
+            <div class="slider-row">
+              <label for="sharpen">Small-size crispness <output id="sharpenOut"></output></label>
+              <input id="sharpen" type="range" min="0" max="100" step="5" />
+            </div>
 
-        <h2>Extras</h2>
-        <div class="extras-list">
-          <label class="check"><input id="alsoPng" type="checkbox" /> Also export 512×512 PNG</label>
-          <label class="check"><input id="alsoPng1024" type="checkbox" /> Also export 1024×1024 PNG</label>
-          <label class="check" title="Write 32-bit DIB BMP payloads for 16–48px entries">
-            <input id="legacyBmp" type="checkbox" /> Legacy Win32 BMP+PNG .ico
-          </label>
-        </div>
+            <h2>Additional files</h2>
+            <div class="extras-list">
+              <label class="check"><input id="alsoPng" type="checkbox" /> Also export 512×512 PNG</label>
+              <label class="check"><input id="alsoPng1024" type="checkbox" /> Also export 1024×1024 PNG</label>
+              <label class="check" title="Write 32-bit DIB BMP payloads for 16–48px entries">
+                <input id="legacyBmp" type="checkbox" /> Legacy Win32 BMP+PNG .ico
+              </label>
+            </div>
+          </div>
+        </details>
 
         <div class="actions">
           <button id="exportProject" class="btn primary" hidden disabled>Export to project…</button>

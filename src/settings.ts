@@ -57,6 +57,7 @@ export interface Settings {
   sizes: number[];
 
   fitMode: FitMode;
+  fillBounds?: { x: number; y: number; width: number; height: number };
   zoom: number;
   panX: number;
   panY: number;
@@ -64,6 +65,8 @@ export interface Settings {
   flipH: boolean;
   flipV: boolean;
 
+  removeBackground: boolean;
+  backgroundTolerance: number;
   bgMode: BgMode;
   bgColor1: string;
   bgColor2: string;
@@ -120,6 +123,8 @@ export const DEFAULT_SETTINGS: Settings = {
   rotation: 0,
   flipH: false,
   flipV: false,
+  removeBackground: false,
+  backgroundTolerance: 24,
   bgMode: "transparent",
   bgColor1: "#1e293b",
   bgColor2: "#0f172a",
@@ -278,6 +283,8 @@ export function validateSettings(raw: unknown): Settings {
     rotation: rot,
     flipH: typeof s.flipH === "boolean" ? s.flipH : d.flipH,
     flipV: typeof s.flipV === "boolean" ? s.flipV : d.flipV,
+    removeBackground: typeof s.removeBackground === "boolean" ? s.removeBackground : d.removeBackground,
+    backgroundTolerance: clampInt(s.backgroundTolerance, 0, 100, d.backgroundTolerance),
     bgMode: BG_MODES.includes(s.bgMode as BgMode) ? (s.bgMode as BgMode) : d.bgMode,
     bgColor1: validHex(s.bgColor1, d.bgColor1),
     bgColor2: validHex(s.bgColor2, d.bgColor2),

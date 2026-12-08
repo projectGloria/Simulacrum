@@ -48,6 +48,41 @@ fn ico_contains_exactly_selected_sizes_with_transparent_corners() {
 }
 
 #[test]
+fn background_removal_is_reversible_and_preserves_enclosed_artwork() {
+    let background = Rgba([240, 240, 240, 255]);
+    let source = pipeline::from_rgba(RgbaImage::from_fn(64, 64, |x, y| {
+        if (24..40).contains(&x) && (24..40).contains(&y) {
+            background
+        } else if (12..52).contains(&x) && (12..52).contains(&y) {
+            Rgba([50, 100, 150, 255])
+        } else if x > 32 {
+            Rgba([248, 248, 248, 255])
+        } else {
+            background
+        }
+    }))
+    .unwrap();
+    let mut settings = Settings {
+        shape: Shape::None,
+        remove_background: true,
+        ..Settings::default()
+    };
+
+    let master = pipeline::compose(&source, &settings);
+    let bytes = pipeline::build_ico(&master, &[64]).unwrap();
+    let entries = ico::parse(&bytes).unwrap();
+    let cutout = image::load_from_memory(&bytes[entries[0].data.clone()]).unwrap().into_rgba8();
+    assert_eq!(cutout.get_pixel(4, 32)[3], 0);
+    assert_eq!(cutout.get_pixel(60, 32)[3], 0);
+    assert_eq!(cutout.get_pixel(18, 32), &Rgba([50, 100, 150, 255]));
+    assert_eq!(cutout.get_pixel(32, 32), &background);
+
+    settings.remove_background = false;
+    let original = pipeline::render(&pipeline::compose(&source, &settings), 64);
+    assert_eq!(original.get_pixel(4, 32), &background);
+}
+
+#[test]
 fn unreadable_and_corrupt_files_error_cleanly() {
     assert!(matches!(pipeline::load(&tmp("does-not-exist.png")), Err(AppError::Open { .. })));
 

@@ -306,15 +306,47 @@ pub async fn render_png_bytes(
     settings: Settings,
     size: u32,
 ) -> AppResult<Response> {
+    Ok(Response::new(render_asset_png(state, id, settings, size).await?))
+}
+
+async fn render_asset_png(
+    state: State<'_, Shared>,
+    id: u32,
+    settings: Settings,
+    size: u32,
+) -> AppResult<Vec<u8>> {
     let s = settings.validated()?;
     let (source, _, overrides) = state.get(id)?;
     let side = size.clamp(16, 1024);
     blocking(move || {
         let master = pipeline::compose_with_overrides(&source, &s, Some(&overrides));
-        let png = pipeline::encode_png(&pipeline::render(&master, side), false)?;
-        Ok(Response::new(png))
+        pipeline::encode_png(&pipeline::render(&master, side), false)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn asset_fill_bounds(
+    state: State<'_, Shared>,
+    id: u32,
+    settings: Settings,
+) -> AppResult<pipeline::ArtBounds> {
+    let (source, _, _) = state.get(id)?;
+    let settings = settings.validated()?;
+    blocking(move || Ok(source.with_background_removed(&settings).visible)).await
+}
+
+#[tauri::command]
+pub async fn save_asset_png(
+    state: State<'_, Shared>,
+    id: u32,
+    path: String,
+    settings: Settings,
+    size: u32,
+) -> AppResult<()> {
+    let bytes = render_asset_png(state, id, settings, size).await?;
+    let path = PathBuf::from(path).with_extension("png");
+    blocking(move || write_atomic(&path, &bytes)).await
 }
 
 // ---- export ----------------------------------------------------------------------------

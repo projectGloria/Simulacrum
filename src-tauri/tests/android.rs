@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use image::{Rgba, RgbaImage};
-use simulacrum_lib::android::{AndroidBg, AndroidMono, DENSITIES, LEGACY_DENSITIES};
+use simulacrum_lib::android::{AndroidBg, AndroidMono, Plan, DENSITIES, LEGACY_DENSITIES};
 use simulacrum_lib::pipeline::{self, Settings, Source};
 
 fn out_dir(name: &str) -> PathBuf {
@@ -75,6 +75,18 @@ fn assert_xml_refs_exist(res: &Path, xml: &str) {
         }
     }
     assert_eq!(&seen[..2], ["background", "foreground"]);
+}
+
+#[test]
+fn background_removal_updates_android_auto_background_and_foreground() {
+    let source = logo_on_tile();
+    let settings = settings(|s| s.remove_background = true);
+    let plan = Plan::new(&source, &settings, None);
+    assert_eq!(plan.bg_rgb(), [255, 255, 255]);
+
+    let foreground = plan.layers(108).foreground_out();
+    assert_eq!(foreground.get_pixel(22, 22)[3], 0);
+    assert_eq!(foreground.get_pixel(54, 54)[3], 255);
 }
 
 #[test]

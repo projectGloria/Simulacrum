@@ -6,6 +6,7 @@
 //! mask) and guarantees the 66 dp circle in the middle. "Scale" is relative to the 72 dp visible
 //! area, so 100 % = full-bleed art that exactly fills what the user can see.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use image::{imageops, Rgba, Rgba32FImage, RgbaImage};
@@ -254,7 +255,7 @@ enum BgLayer {
 /// Everything resolved once per export / preview; layers are then rendered per density straight
 /// from the full-resolution source.
 pub struct Plan<'a> {
-    source: &'a Source,
+    source: Cow<'a, Source>,
     s: Settings,
     a: AndroidSettings,
     inset: f32,
@@ -281,7 +282,11 @@ impl<'a> Plan<'a> {
     pub fn new(source: &'a Source, settings: &Settings, mono_src: Option<&'a Source>) -> Plan<'a> {
         let s = settings.clone();
         let a = s.android.validated();
-        let detected = detect_corner_inset(&source.img);
+        let source = source.with_background_removed(&s);
+        let detected = match &source {
+            Cow::Borrowed(original) => detect_corner_inset(&original.img),
+            Cow::Owned(_) => 0.0,
+        };
         let inset = if a.strip_corners { detected } else { 0.0 };
         let mut warnings = Vec::new();
         if detected > 0.0 && !a.strip_corners {
@@ -291,7 +296,7 @@ impl<'a> Plan<'a> {
             );
         }
 
-        let probe = from_premul(&frame_art(source, &s, 192, inset));
+        let probe = from_premul(&frame_art(&source, &s, 192, inset));
         let (edge, sampled) = analyze_edges(&probe);
         let user_rgb = hex_to_rgb8(&a.bg_color);
         let (bg, bg_rgb) = match a.bg_mode {
@@ -369,7 +374,7 @@ impl<'a> Plan<'a> {
 
     pub fn layers(&self, n: u32) -> Layers {
         let (side, x0, y0) = self.placement(n);
-        let art = frame_art(self.source, &self.s, side, self.inset);
+        let art = frame_art(&self.source, &self.s, side, self.inset);
         let mut fg = Rgba32FImage::new(n, n);
         imageops::replace(&mut fg, &art, x0, y0);
 
