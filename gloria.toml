@@ -1,6 +1,6 @@
 id = "Simulacrum"
 name = "Simulacrum"
-version = "2.0.6"
+version = "2.0.7"
 main_exe = "Simulacrum.exe"
 icon = "src-tauri/icons/icon.ico"
 accent = "#6c8cff"
