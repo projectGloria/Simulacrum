@@ -1,4 +1,4 @@
-import { Menu } from "@tauri-apps/api/menu";
+import { Menu, MenuItem } from "@tauri-apps/api/menu";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
@@ -781,7 +781,8 @@ function renderControls() {
       parts.push(`${sel.name} — ICO [${summary}]`);
     } else {
       const side = Math.min(sel.width, sel.height);
-      parts.push(`${sel.name} — ${sel.width}×${sel.height} (${s.fitMode === "crop" ? `cropped ${side}×${side}` : "contained"})`);
+      const framing = { crop: `cropped ${side}×${side}`, contain: "contained", fill: "fitted to visible artwork" };
+      parts.push(`${sel.name} — ${sel.width}×${sel.height} (${framing[s.fitMode]})`);
     }
     if (s.zoom !== 1 || s.panX !== 0 || s.panY !== 0) {
       parts.push(`${s.zoom.toFixed(2)}×`);
@@ -994,41 +995,60 @@ async function saveAssetImage(item: Item, size: number) {
   }
 }
 
+function reframeAsset(item: Item, fill: boolean) {
+  if (fill) {
+    item.customSettings = {
+      ...structuredClone(effectiveSettings(item)),
+      fillBounds: undefined,
+      padding: 0,
+      fitMode: "fill",
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+    };
+  } else {
+    const frame = item.customSettings ?? item.frame;
+    frame.panX = 0;
+    frame.panY = 0;
+  }
+  renderList();
+  renderControls();
+  schedulePreview();
+}
+
+let assetMenu: Promise<Menu> | undefined;
+let assetMenuTarget: { item: Item; size: number } | undefined;
+
+function assetMenuAction(action: (item: Item, size: number) => void) {
+  return () => {
+    const target = assetMenuTarget;
+    if (target && items.includes(target.item)) action(target.item, target.size);
+  };
+}
+
+async function createAssetMenu() {
+  // Keep the native items as webview resources so Tauri retains their event handlers.
+  const items = await Promise.all([
+    MenuItem.new({ text: "Save image as", action: assetMenuAction(saveAssetImage) }),
+    MenuItem.new({ text: "Copy image", action: assetMenuAction(copyPngToClipboard) }),
+    MenuItem.new({ text: "Center image", action: assetMenuAction((item) => reframeAsset(item, false)) }),
+    MenuItem.new({ text: "Fill", action: assetMenuAction((item) => reframeAsset(item, true)) }),
+  ]);
+  return Menu.new({ items });
+}
+
 async function openAssetMenu(event: MouseEvent, item: Item | null, size = 512) {
   if (!item) return;
   event.preventDefault();
+  event.stopPropagation();
   if (item.id !== selectedId) select(item.id);
-  const reframe = async (fill: boolean) => {
-    const settings = effectiveSettings(item);
-    if (fill) {
-      try {
-        const fillBounds = await api.assetFillBounds(item.id, settings);
-        item.customSettings = { ...structuredClone(effectiveSettings(item)), fillBounds, padding: 0, fitMode: "contain", zoom: 1, panX: 0, panY: 0 };
-      } catch (e) {
-        toast(`Fill failed: ${errMsg(e)}`, "error");
-        return;
-      }
-    } else {
-      const frame = item.customSettings ?? item.frame;
-      frame.panX = 0;
-      frame.panY = 0;
-    }
-    renderList();
-    renderControls();
-    schedulePreview();
-  };
+  assetMenuTarget = { item, size };
   try {
-    const menu = await Menu.new({ items: [
-      { text: "Save image as", action: () => void saveAssetImage(item, size) },
-      { text: "Copy image", action: () => void copyPngToClipboard(item, size) },
-      { text: "Center image", action: () => reframe(false) },
-      { text: "Fill", action: () => reframe(true) },
-    ] });
-    try {
-      await menu.popup();
-    } finally {
-      await menu.close();
-    }
+    assetMenu ??= createAssetMenu().catch((error) => {
+      assetMenu = undefined;
+      throw error;
+    });
+    await (await assetMenu).popup();
   } catch (e) {
     toast(`Image menu failed: ${errMsg(e)}`, "error");
   }

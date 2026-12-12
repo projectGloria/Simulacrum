@@ -2,7 +2,7 @@
 // re-validated so stale v1 state or hand-edited storage cannot break the UI.
 
 export type Shape = "rounded" | "squircle" | "circle" | "hexagon" | "octagon" | "shield" | "none";
-export type FitMode = "crop" | "contain";
+export type FitMode = "crop" | "contain" | "fill";
 export type BgMode = "transparent" | "solid" | "linear" | "radial";
 export type BadgeMode = "none" | "dot" | "ring";
 export type BadgeCorner = "bottomright" | "topright" | "bottomleft" | "topleft";
@@ -247,7 +247,7 @@ export const DEFAULTS: Prefs = {
 };
 
 const SHAPES: readonly Shape[] = ["rounded", "squircle", "circle", "hexagon", "octagon", "shield", "none"];
-const FIT_MODES: readonly FitMode[] = ["crop", "contain"];
+const FIT_MODES: readonly FitMode[] = ["crop", "contain", "fill"];
 const BG_MODES: readonly BgMode[] = ["transparent", "solid", "linear", "radial"];
 const BADGE_MODES: readonly BadgeMode[] = ["none", "dot", "ring"];
 const BADGE_CORNERS: readonly BadgeCorner[] = ["bottomright", "topright", "bottomleft", "topleft"];

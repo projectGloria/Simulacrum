@@ -54,6 +54,17 @@ pub enum FitMode {
     #[default]
     Crop,
     Contain,
+    Fill,
+}
+
+impl FitMode {
+    fn scale(self, side: f32, width: f32, height: f32, zoom: f32) -> f32 {
+        let source_side = match self {
+            Self::Crop => width.min(height),
+            Self::Contain | Self::Fill => width.max(height),
+        };
+        (side / source_side) * zoom
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -323,6 +334,12 @@ impl ArtBounds {
     }
 
     fn visible(image: &RgbaImage) -> Self {
+        // Alpha 1 can remain across otherwise clear padding after background removal.
+        Self::visible_above(image, 1).or_else(|| Self::visible_above(image, 0))
+            .unwrap_or_else(|| Self::full(image))
+    }
+
+    fn visible_above(image: &RgbaImage, alpha_floor: u8) -> Option<Self> {
         let mut left = image.width();
         let mut top = image.height();
         let mut right = 0;
@@ -332,7 +349,7 @@ impl ArtBounds {
         let mut solid_right = 0;
         let mut solid_bottom = 0;
         for (x, y, pixel) in image.enumerate_pixels() {
-            if pixel[3] > 0 {
+            if pixel[3] > alpha_floor {
                 left = left.min(x);
                 top = top.min(y);
                 right = right.max(x + 1);
@@ -346,7 +363,7 @@ impl ArtBounds {
             }
         }
         if right == 0 {
-            return Self::full(image);
+            return None;
         }
         // Use the half-coverage edge for narrow antialias fringes. Keep wider
         // translucent regions (such as shadows) and wholly translucent artwork.
@@ -357,7 +374,7 @@ impl ArtBounds {
             if right - solid_right <= fringe { right = solid_right; }
             if bottom - solid_bottom <= fringe { bottom = solid_bottom; }
         }
-        Self { x: left, y: top, width: right - left, height: bottom - top }
+        Some(Self { x: left, y: top, width: right - left, height: bottom - top })
     }
 }
 
@@ -626,11 +643,7 @@ fn render_svg_framed(
     let (sw, sh) = (sw * width, sh * height);
     let (ew, eh) = if s.rotation == 90 || s.rotation == 270 { (sh, sw) } else { (sw, sh) };
     let inner_f = inner as f32;
-    let base = match s.fit_mode {
-        FitMode::Crop => inner_f / ew.min(eh),
-        FitMode::Contain => inner_f / ew.max(eh),
-    };
-    let scale = base * s.zoom;
+    let scale = s.fit_mode.scale(inner_f, ew, eh, s.zoom);
     let mut t = resvg::tiny_skia::Transform::from_translate(-left * sz.width() - sw * 0.5, -top * sz.height() - sh * 0.5);
     if s.rotation != 0 {
         t = t.post_rotate(s.rotation as f32);
@@ -655,7 +668,23 @@ fn render_svg_framed(
 /// rotation and flips from `s` (shape, padding and styling are ignored). `strip_inset` crops that
 /// fraction off each side of the centred square first — used to cut away baked-in rounded corners.
 pub(crate) fn frame_art(source: &Source, s: &Settings, inner: u32, strip_inset: f32) -> Rgba32FImage {
-    frame_bounds(source, s, inner, strip_inset, ArtBounds::full(&source.raw))
+    let bounds = if s.fit_mode == FitMode::Fill {
+        framing_bounds(source, s)
+    } else {
+        ArtBounds::full(&source.raw)
+    };
+    frame_bounds(source, s, inner, strip_inset, bounds)
+}
+
+fn framing_bounds(source: &Source, s: &Settings) -> ArtBounds {
+    s.fill_bounds.filter(|b| {
+        b.width > 0 && b.height > 0
+            && b.width <= source.raw.width() && b.height <= source.raw.height()
+            && b.x <= source.raw.width() - b.width && b.y <= source.raw.height() - b.height
+    }).unwrap_or_else(|| match s.fit_mode {
+        FitMode::Fill => source.visible,
+        _ => ArtBounds::full(&source.raw),
+    })
 }
 
 fn frame_bounds(source: &Source, s: &Settings, inner: u32, strip_inset: f32, bounds: ArtBounds) -> Rgba32FImage {
@@ -690,11 +719,7 @@ fn frame_bounds(source: &Source, s: &Settings, inner: u32, strip_inset: f32, bou
         oriented = imageops::crop_imm(&oriented, x0, y0, side, side).to_image();
     }
     let (ow, oh) = (oriented.width() as f32, oriented.height() as f32);
-    let base = match s.fit_mode {
-        FitMode::Crop => inner_f / ow.min(oh),
-        FitMode::Contain => inner_f / ow.max(oh),
-    };
-    let scale = base * s.zoom;
+    let scale = s.fit_mode.scale(inner_f, ow, oh, s.zoom);
     let scaled_w = ow * scale;
     let scaled_h = oh * scale;
     let dst_x0 = inner_f * 0.5 + pan_dx - scaled_w * 0.5;
@@ -799,11 +824,7 @@ pub fn compose_with_overrides(
     overrides: Option<&HashMap<u32, RgbaImage>>,
 ) -> Master {
     let source = source.with_background_removed(s);
-    let bounds = s.fill_bounds.filter(|b| {
-        b.width > 0 && b.height > 0
-            && b.width <= source.raw.width() && b.height <= source.raw.height()
-            && b.x <= source.raw.width() - b.width && b.y <= source.raw.height() - b.height
-    }).unwrap_or_else(|| ArtBounds::full(&source.raw));
+    let bounds = framing_bounds(&source, s);
     let n = MASTER_SIDE;
     let ov_map = overrides.cloned().unwrap_or_default();
 
@@ -1180,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn removal_preserves_framing_and_fill_centres_the_whole_cutout() {
+    fn removal_preserves_framing_and_fill_fits_the_whole_cutout() {
         let source = from_rgba(RgbaImage::from_fn(100, 100, |x, y| {
             if (5..85).contains(&x) && (20..60).contains(&y) {
                 if x < 10 { Rgba([255, 0, 0, 255]) } else { Rgba([255, 255, 255, 255]) }
@@ -1196,14 +1217,16 @@ mod tests {
         assert_eq!(removed.get_pixel(45, 15)[3], 0);
 
         s.fill_bounds = Some(source.with_background_removed(&s).visible);
-        s.fit_mode = FitMode::Contain;
+        s.fit_mode = FitMode::Fill;
         let filled = render(&compose(&source, &s), 100);
         let left = filled.get_pixel(2, 50);
         let right = filled.get_pixel(97, 50);
         assert!(left[0] > 240 && left[1] < 16 && left[3] > 240);
         assert!(right.0.iter().all(|&channel| channel > 240));
-        assert_eq!(filled.get_pixel(50, 20)[3], 0);
-        assert_eq!(filled.get_pixel(50, 80)[3], 0);
+        assert_eq!(filled.get_pixel(50, 23)[3], 0);
+        assert!(filled.get_pixel(50, 27)[3] > 240);
+        assert!(filled.get_pixel(50, 72)[3] > 240);
+        assert_eq!(filled.get_pixel(50, 76)[3], 0);
     }
 
     #[test]
@@ -1255,6 +1278,39 @@ mod tests {
         assert_eq!(img.get_pixel(32, 4)[3], 0);
         assert_eq!(img.get_pixel(32, 59)[3], 0);
         assert_eq!(img.get_pixel(32, 32)[3], 255);
+    }
+
+    #[test]
+    fn fill_preserves_the_aspect_ratio_of_rotated_svg_artwork() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="100">
+            <rect x="10" y="20" width="100" height="50" fill="#ffffff"/>
+        </svg>"##;
+        let source = load_bytes(svg, "test.svg").unwrap();
+        let mut s = settings(Shape::None, 0.0, 0.0);
+        s.fit_mode = FitMode::Fill;
+        s.rotation = 90;
+        let filled = render(&compose(&source, &s), 64);
+        for (x, y) in [(32, 0), (32, 63), (18, 32), (45, 32)] {
+            assert!(filled.get_pixel(x, y)[3] > 240);
+        }
+        for x in [0, 14, 49, 63] {
+            assert_eq!(filled.get_pixel(x, 32)[3], 0);
+        }
+    }
+
+    #[test]
+    fn fill_ignores_alpha_one_padding_around_visible_artwork() {
+        let source = from_rgba(RgbaImage::from_fn(120, 120, |x, y| {
+            let alpha = if (10..110).contains(&x) && (35..85).contains(&y) { 254 } else { 1 };
+            Rgba([255, 255, 255, alpha])
+        })).unwrap();
+        let mut s = settings(Shape::None, 0.0, 0.0);
+        s.fit_mode = FitMode::Fill;
+        let filled = render(&compose(&source, &s), 64);
+        assert!(filled.get_pixel(0, 32)[3] > 240);
+        assert!(filled.get_pixel(63, 32)[3] > 240);
+        assert_eq!(filled.get_pixel(32, 0)[3], 0);
+        assert_eq!(filled.get_pixel(32, 63)[3], 0);
     }
 
     #[test]
