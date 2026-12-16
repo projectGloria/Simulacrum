@@ -1270,7 +1270,12 @@ el.radius.addEventListener("input", () => updateSettings((s) => (s.radius = Numb
 el.padding.addEventListener("input", () => updateSettings((s) => (s.padding = Number(el.padding.value))));
 
 document.querySelectorAll<HTMLInputElement>('input[name="fitMode"]').forEach((r) =>
-  r.addEventListener("change", () => updateSettings((s) => (s.fitMode = r.value as FitMode))),
+  r.addEventListener("change", () =>
+    updateSettings((s) => {
+      delete s.fillBounds;
+      s.fitMode = r.value as FitMode;
+    }),
+  ),
 );
 el.zoom.addEventListener("input", () => updateSettings((s) => (s.zoom = Number(el.zoom.value))));
 el.rotLeft.onclick = () => updateSettings((s) => (s.rotation = (s.rotation + 270) % 360));

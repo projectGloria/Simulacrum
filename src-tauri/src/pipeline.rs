@@ -334,8 +334,11 @@ impl ArtBounds {
     }
 
     fn visible(image: &RgbaImage) -> Self {
-        // Alpha 1 can remain across otherwise clear padding after background removal.
-        Self::visible_above(image, 1).or_else(|| Self::visible_above(image, 0))
+        // Ignore near-invisible alpha haze/dust (<= ~10% opacity) when substantial
+        // artwork is present, falling back for wholly translucent artwork.
+        Self::visible_above(image, 24)
+            .or_else(|| Self::visible_above(image, 1))
+            .or_else(|| Self::visible_above(image, 0))
             .unwrap_or_else(|| Self::full(image))
     }
 
@@ -368,7 +371,7 @@ impl ArtBounds {
         // Use the half-coverage edge for narrow antialias fringes. Keep wider
         // translucent regions (such as shadows) and wholly translucent artwork.
         if solid_right > 0 {
-            let fringe = ((right - left).min(bottom - top) / 128).clamp(1, 4);
+            let fringe = ((right - left).min(bottom - top) / 64).clamp(1, 16);
             if solid_left - left <= fringe { left = solid_left; }
             if solid_top - top <= fringe { top = solid_top; }
             if right - solid_right <= fringe { right = solid_right; }
@@ -1309,6 +1312,42 @@ mod tests {
         let filled = render(&compose(&source, &s), 64);
         assert!(filled.get_pixel(0, 32)[3] > 240);
         assert!(filled.get_pixel(63, 32)[3] > 240);
+        assert_eq!(filled.get_pixel(32, 0)[3], 0);
+        assert_eq!(filled.get_pixel(32, 63)[3], 0);
+    }
+
+    #[test]
+    fn fill_ignores_faint_asymmetric_alpha_haze_around_artwork() {
+        let source = from_rgba(RgbaImage::from_fn(200, 200, |x, y| {
+            let alpha = if (20..120).contains(&x) && (20..120).contains(&y) {
+                255
+            } else if (20..190).contains(&x) && (20..180).contains(&y) {
+                8
+            } else {
+                0
+            };
+            Rgba([255, 255, 255, alpha])
+        })).unwrap();
+        let mut s = settings(Shape::None, 0.0, 0.0);
+        s.fit_mode = FitMode::Fill;
+        let filled = render(&compose(&source, &s), 64);
+        assert!(filled.get_pixel(0, 32)[3] > 240);
+        assert!(filled.get_pixel(63, 32)[3] > 240);
+        assert!(filled.get_pixel(32, 0)[3] > 240);
+        assert!(filled.get_pixel(32, 63)[3] > 240);
+    }
+
+    #[test]
+    fn fill_frames_wholly_translucent_artwork() {
+        let source = from_rgba(RgbaImage::from_fn(120, 120, |x, y| {
+            let alpha = if (10..110).contains(&x) && (35..85).contains(&y) { 12 } else { 0 };
+            Rgba([255, 255, 255, alpha])
+        })).unwrap();
+        let mut s = settings(Shape::None, 0.0, 0.0);
+        s.fit_mode = FitMode::Fill;
+        let filled = render(&compose(&source, &s), 64);
+        assert!(filled.get_pixel(0, 32)[3] > 0);
+        assert!(filled.get_pixel(63, 32)[3] > 0);
         assert_eq!(filled.get_pixel(32, 0)[3], 0);
         assert_eq!(filled.get_pixel(32, 63)[3], 0);
     }
